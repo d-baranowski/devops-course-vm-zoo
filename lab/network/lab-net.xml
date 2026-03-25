@@ -1,0 +1,15 @@
+<network>
+  <name>lab-net</name>
+  <bridge name='virbr10'/>
+  <forward mode='nat'/>
+  <ip address='192.168.100.1' netmask='255.255.255.0'>
+    <dhcp>
+      <!-- Dynamic range for any unregistered guests -->
+      <range start='192.168.100.100' end='192.168.100.200'/>
+      <!-- Fixed IPs for lab VMs via MAC reservation -->
+      <host mac='52:54:00:aa:00:01' name='ubuntu-vm'  ip='192.168.100.10'/>
+      <host mac='52:54:00:aa:00:02' name='freebsd-vm' ip='192.168.100.11'/>
+      <host mac='52:54:00:aa:00:03' name='win10-vm'   ip='192.168.100.12'/>
+    </dhcp>
+  </ip>
+</network>

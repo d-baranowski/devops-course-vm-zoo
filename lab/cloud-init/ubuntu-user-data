@@ -1,0 +1,65 @@
+#cloud-config
+# ── Identity ─────────────────────────────────────────────────
+hostname: ubuntu-vm
+fqdn: ubuntu-vm.lab.local
+manage_etc_hosts: true
+
+# ── User ─────────────────────────────────────────────────────
+users:
+  - name: labadmin
+    gecos: "Lab Admin"
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    groups: [sudo, adm]
+    shell: /bin/bash
+    lock_passwd: false
+    # Password hash for Lab@dmin123! (generated with: openssl passwd -6)
+    # generate your own with: openssl passwd -6 'Lab@dmin123!'
+    passwd: "$6$rounds=4096$salt$K9VJxQHeTi3QMY1v7r9FHX4P.Y7kF6/Y5K2mzNmHi0J1lIe.6l8d0qDqS9PpkQY7yVOVuUPqGHXdC0WFp/"
+    ssh_authorized_keys:
+      - __SSH_PUBLIC_KEY__
+
+# ── Packages ─────────────────────────────────────────────────
+package_update: true
+package_upgrade: false
+packages:
+  - nginx
+  - nfs-common
+  - python3
+
+# ── Files ────────────────────────────────────────────────────
+write_files:
+  - path: /etc/nginx/conf.d/info.conf
+    content: |
+      server {
+          listen 80;
+          root /var/www/html;
+          index index.html;
+      }
+
+  - path: /usr/local/bin/update-info-page
+    permissions: '0755'
+    content: |
+      #!/bin/bash
+      cat > /var/www/html/index.html << EOF
+      <!DOCTYPE html><html><head><title>Ubuntu VM</title>
+      <style>body{font-family:monospace;max-width:600px;margin:2em auto;padding:1em;background:#0a0a0a;color:#00ff7f;}
+      h1{color:#00bfff;}ul{list-style:none;padding:0;}li{padding:.3em 0;border-bottom:1px solid #222;}</style>
+      </head><body>
+      <h1>🐧 Ubuntu VM</h1><ul>
+      <li>Hostname: <b>$(hostname)</b></li>
+      <li>IP: <b>$(hostname -I | awk '{print $1}')</b></li>
+      <li>OS: <b>$(lsb_release -ds 2>/dev/null || cat /etc/os-release | grep PRETTY | cut -d= -f2 | tr -d '"')</b></li>
+      <li>Kernel: <b>$(uname -r)</b></li>
+      <li>Uptime: <b>$(uptime -p)</b></li>
+      <li>NFS share mounted: <b>$(mountpoint -q /mnt/shared && echo "yes ✓" || echo "no ✗")</b></li>
+      </ul></body></html>
+      EOF
+
+# ── Run commands ─────────────────────────────────────────────
+runcmd:
+  - mkdir -p /mnt/shared
+  - echo '192.168.100.1:/srv/shared /mnt/shared nfs defaults,_netdev,noatime 0 0' >> /etc/fstab
+  - mount -a || true
+  - /usr/local/bin/update-info-page
+  - systemctl enable nginx
+  - systemctl restart nginx

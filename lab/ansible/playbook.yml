@@ -1,0 +1,265 @@
+---
+# ============================================================
+# vm-zoo Ansible playbook
+# Runs against all three VMs to ensure web server + NFS state
+# Usage:
+#   ansible-playbook playbook.yml -i inventory.ini \
+#     --private-key ../keys/lab_rsa \
+#     -e lab_password=Lab@dmin123!
+# ============================================================
+
+# ─────────────────────────────────────────────────────────────
+# Ubuntu
+# ─────────────────────────────────────────────────────────────
+- name: Configure Ubuntu VM
+  hosts: ubuntu
+  become: true
+  tasks:
+    - name: Remove conflicting nginx default_server drop-in
+      ansible.builtin.file:
+        path: /etc/nginx/conf.d/info.conf
+        state: absent
+
+    - name: Repair interrupted package configuration state
+      ansible.builtin.command: dpkg --configure -a
+      changed_when: false
+
+    - name: Install nginx and nfs-common
+      ansible.builtin.apt:
+        name: [nginx, nfs-common, python3]
+        state: present
+        update_cache: true
+
+    - name: Ensure /mnt/shared exists
+      ansible.builtin.file:
+        path: /mnt/shared
+        state: directory
+        mode: "0777"
+
+    - name: Mount NFS share persistently
+      ansible.posix.mount:
+        src: "{{ nfs_server }}:{{ nfs_share }}"
+        path: "{{ nfs_mount }}"
+        fstype: nfs
+        opts: defaults,_netdev,noatime,soft,timeo=5,retrans=2
+        state: mounted
+
+    - name: Deploy info page script
+      ansible.builtin.copy:
+        dest: /usr/local/bin/update-info-page
+        mode: "0755"
+        content: |
+          #!/bin/bash
+          cat > /var/www/html/index.html << EOF
+          <!DOCTYPE html><html><head><title>Ubuntu VM</title>
+          <style>body{font-family:monospace;max-width:600px;margin:2em auto;padding:1em;background:#0a0a0a;color:#00ff7f;}h1{color:#00bfff;}ul{list-style:none;padding:0;}li{padding:.3em 0;border-bottom:1px solid #222;}</style>
+          </head><body><h1>🐧 Ubuntu VM</h1><ul>
+          <li>Hostname: <b>$(hostname)</b></li>
+          <li>IP: <b>$(hostname -I | awk '{print \$1}')</b></li>
+          <li>OS: <b>$(lsb_release -ds 2>/dev/null || grep PRETTY /etc/os-release | cut -d= -f2 | tr -d '"')</b></li>
+          <li>Kernel: <b>$(uname -r)</b></li>
+          <li>Uptime: <b>$(uptime -p)</b></li>
+          <li>NFS mounted: <b>$(mountpoint -q /mnt/shared && echo "yes ✓" || echo "no ✗")</b></li>
+          </ul></body></html>
+          EOF
+
+    - name: Generate info page
+      ansible.builtin.command: /usr/local/bin/update-info-page
+      changed_when: true
+
+    - name: Ensure nginx is enabled and running
+      ansible.builtin.service:
+        name: nginx
+        state: started
+        enabled: true
+
+# ─────────────────────────────────────────────────────────────
+# FreeBSD
+# ─────────────────────────────────────────────────────────────
+- name: Configure FreeBSD VM
+  hosts: freebsd
+  gather_facts: false
+  become: false # logged in as root
+  tasks:
+    - name: Bootstrap python3 for Ansible on FreeBSD
+      ansible.builtin.raw: |
+        test -x /usr/local/bin/python3 || pkg install -y python3
+      changed_when: false
+
+    - name: Gather facts after Python bootstrap
+      ansible.builtin.setup:
+
+    - name: Install python3 (needed by Ansible)
+      community.general.pkgng:
+        name: python3
+        state: present
+
+    - name: Install nginx
+      community.general.pkgng:
+        name: nginx
+        state: present
+
+    - name: Enable nginx in rc.conf
+      ansible.builtin.lineinfile:
+        path: /etc/rc.conf
+        line: 'nginx_enable="YES"'
+        regexp: "^nginx_enable="
+
+    - name: Enable NFS client in rc.conf
+      ansible.builtin.lineinfile:
+        path: /etc/rc.conf
+        line: 'nfs_client_enable="YES"'
+        regexp: "^nfs_client_enable="
+
+    - name: Ensure rpcbind service is running
+      ansible.builtin.service:
+        name: rpcbind
+        state: started
+
+    - name: Ensure nfsclient service is running
+      ansible.builtin.service:
+        name: nfsclient
+        state: started
+
+    - name: Ensure /mnt/shared exists
+      ansible.builtin.file:
+        path: /mnt/shared
+        state: directory
+        mode: "0777"
+
+    - name: Write NFS entry to fstab (without mounting)
+      ansible.posix.mount:
+        src: "{{ nfs_server }}:{{ nfs_share }}"
+        path: "{{ nfs_mount }}"
+        fstype: nfs
+        opts: rw,noatime,nfsv4,tcp
+        state: present
+
+    - name: Trigger NFS mount asynchronously (do not block play)
+      ansible.builtin.command: mount {{ nfs_mount }}
+      async: 15
+      poll: 0
+      changed_when: false
+      ignore_errors: true
+
+    - name: Check whether NFS mount is active
+      ansible.builtin.command: mount | grep -F " on {{ nfs_mount }} "
+      register: freebsd_nfs_mount_check
+      changed_when: false
+      failed_when: false
+
+    - name: Determine nginx webroot
+      ansible.builtin.set_fact:
+        nginx_webroot: "/usr/local/www/nginx"
+
+    - name: Ensure nginx webroot exists
+      ansible.builtin.file:
+        path: "{{ nginx_webroot }}"
+        state: directory
+        mode: "0755"
+
+    - name: Deploy FreeBSD info page
+      ansible.builtin.shell: |
+        cat > {{ nginx_webroot }}/index.html << 'EOF'
+        <!DOCTYPE html><html><head><title>FreeBSD VM</title>
+        <style>body{font-family:monospace;max-width:600px;margin:2em auto;padding:1em;background:#0a0a0a;color:#00ff7f;}h1{color:#00bfff;}ul{list-style:none;padding:0;}li{padding:.3em 0;border-bottom:1px solid #222;}</style>
+        </head><body><h1>😈 FreeBSD VM</h1><ul>
+        EOF
+        echo "<li>Hostname: <b>$(hostname)</b></li>" >> {{ nginx_webroot }}/index.html
+        echo "<li>IP: <b>$(ifconfig vtnet0 | awk '/inet /{print $2}')</b></li>" >> {{ nginx_webroot }}/index.html
+        echo "<li>OS: <b>$(uname -rs)</b></li>" >> {{ nginx_webroot }}/index.html
+        echo "<li>Uptime: <b>$(uptime | sed 's/.*up /up /' | cut -d, -f1,2)</b></li>" >> {{ nginx_webroot }}/index.html
+        MOUNTED=$(mount | grep -q /mnt/shared && echo "yes ✓" || echo "no ✗")
+        echo "<li>NFS mounted: <b>$MOUNTED</b></li>" >> {{ nginx_webroot }}/index.html
+        echo "</ul></body></html>" >> {{ nginx_webroot }}/index.html
+      changed_when: true
+
+    - name: Start nginx
+      ansible.builtin.service:
+        name: nginx
+        state: started
+        enabled: true
+
+# ─────────────────────────────────────────────────────────────
+# Windows 10
+# ─────────────────────────────────────────────────────────────
+- name: Configure Windows 10 VM
+  hosts: windows
+  tasks:
+    - name: Ensure IIS Web Server feature is present
+      ansible.windows.win_optional_feature:
+        name:
+          - IIS-WebServerRole
+          - IIS-WebServer
+          - IIS-ManagementConsole
+        state: present
+        include_parent: true
+      register: iis_result
+
+    - name: Ensure IIS service is running
+      ansible.windows.win_service:
+        name: W3SVC
+        state: started
+        start_mode: auto
+
+    - name: Ensure NFS Client feature is present
+      ansible.windows.win_optional_feature:
+        name: ServicesForNFS-ClientOnly
+        state: present
+      register: nfs_feature
+
+    - name: Register NFS mount as a login-time Run key (interactive session)
+      ansible.windows.win_regedit:
+        path: HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run
+        name: MountNFSShare
+        data: 'cmd /c "mount -o anon {{ nfs_server }}:{{ nfs_share }} Z:"'
+        type: string
+        state: present
+
+    - name: Create scheduled task to mount NFS at user logon
+      community.windows.win_scheduled_task:
+        name: MountNFSShare
+        description: Mount NFS share as Z drive at logon
+        actions:
+          - path: cmd.exe
+            arguments: '/c "mount -o anon {{ nfs_server }}:{{ nfs_share }} Z:"'
+        triggers:
+          - type: logon
+            user_id: labadmin
+        username: labadmin
+        run_level: highest
+        state: present
+        enabled: true
+
+    - name: Trigger NFS mount now in a detached process (visible to desktop session after next login)
+      ansible.windows.win_shell: |
+        Start-Process cmd.exe -ArgumentList '/c mount -o anon {{ nfs_server }}:{{ nfs_share }} Z:' -WindowStyle Hidden
+      ignore_errors: true
+      changed_when: false
+
+    - name: Deploy Windows info page
+      ansible.windows.win_shell: |
+        $ip = (Get-NetIPAddress -AddressFamily IPv4 |
+               Where-Object { $_.IPAddress -notmatch "^127\." -and $_.IPAddress -notmatch "^169\." } |
+               Select-Object -First 1).IPAddress
+        $html = @"
+        <!DOCTYPE html><html><head><title>Windows 10 VM</title>
+        <style>body{font-family:monospace;max-width:600px;margin:2em auto;padding:1em;background:#0a0a0a;color:#00ff7f;}h1{color:#00bfff;}ul{list-style:none;padding:0;}li{padding:.3em 0;border-bottom:1px solid #222;}</style>
+        </head><body><h1>&#x1F4BB; Windows 10 VM</h1><ul>
+        <li>Hostname: <b>$env:COMPUTERNAME</b></li>
+        <li>IP: <b>$ip</b></li>
+        <li>OS: <b>$([System.Environment]::OSVersion.VersionString)</b></li>
+        <li>Architecture: <b>$env:PROCESSOR_ARCHITECTURE</b></li>
+        </ul></body></html>
+        "@
+        Set-Content -Path "C:\inetpub\wwwroot\index.html" -Value $html -Encoding UTF8
+
+    - name: Open firewall for HTTP (port 80)
+      community.windows.win_firewall_rule:
+        name: "HTTP Inbound"
+        localport: "80"
+        action: allow
+        direction: in
+        protocol: tcp
+        state: present
+        enabled: true

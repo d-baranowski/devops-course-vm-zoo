@@ -1,0 +1,9 @@
+---
+# FreeBSD group vars
+# Connects as root using the lab SSH key (injected by virt-customize)
+ansible_user: root
+ansible_ssh_private_key_file: "{{ playbook_dir }}/../keys/lab_rsa"
+ansible_become: false
+ansible_python_interpreter: /usr/local/bin/python3
+# FreeBSD rc.d services have different names
+nginx_service: nginx

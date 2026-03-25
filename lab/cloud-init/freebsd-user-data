@@ -1,0 +1,31 @@
+#cloud-config
+hostname: freebsd-vm
+manage_etc_hosts: true
+
+ssh_pwauth: false
+disable_root: false
+
+ssh_authorized_keys:
+  - __SSH_PUBLIC_KEY__
+
+users:
+  - default
+  - name: root
+    lock_passwd: true
+    ssh_authorized_keys:
+      - __SSH_PUBLIC_KEY__
+
+runcmd:
+  - mkdir -p /root/.ssh
+  - "grep -q '__SSH_PUBLIC_KEY__' /root/.ssh/authorized_keys 2>/dev/null || echo '__SSH_PUBLIC_KEY__' >> /root/.ssh/authorized_keys"
+  - chmod 700 /root/.ssh
+  - chmod 600 /root/.ssh/authorized_keys
+  - "grep -q '^PermitRootLogin' /etc/ssh/sshd_config || echo 'PermitRootLogin yes' >> /etc/ssh/sshd_config"
+  - "grep -q '^PasswordAuthentication' /etc/ssh/sshd_config || echo 'PasswordAuthentication no' >> /etc/ssh/sshd_config"
+  - sysrc sshd_enable=YES
+  - service sshd onerestart || service sshd onestart || service sshd start
+  - sysrc hostname=freebsd-vm
+  - sysrc ifconfig_vtnet0=DHCP
+  - mkdir -p /mnt/shared
+  - "grep -q '/mnt/shared' /etc/fstab || echo '192.168.100.1:/srv/shared /mnt/shared nfs rw,noatime,late 0 0' >> /etc/fstab"
+  - mount -a || true

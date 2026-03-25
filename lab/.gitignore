@@ -1,0 +1,8 @@
+keys/
+isos/
+*.qcow2
+*.img
+*.iso
+*.xz
+*.tmp
+/tmp/

@@ -1,0 +1,10 @@
+---
+# Windows group vars — WinRM over HTTP (lab only; use HTTPS + cert for production)
+ansible_user: .\\labadmin
+ansible_password: "{{ lab_password }}" # passed as extra var: -e lab_password=...
+ansible_port: 5985
+ansible_connection: winrm
+ansible_winrm_transport: ntlm
+ansible_winrm_scheme: http
+ansible_winrm_server_cert_validation: ignore
+ansible_winrm_message_encryption: auto
